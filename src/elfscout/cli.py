@@ -5,9 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
+from . import __version__
 from .auditor import AuditReport, audit_binary
+from .cet_scan import analyze_cfi
 from .elf_parser import parse_elf
+from .sarif import build_sarif
 
 
 def _badge(ok: bool, yes: str = "Enabled", no: str = "Disabled", no_color: bool = False) -> str:
@@ -64,18 +68,42 @@ def _print_audit(rep: AuditReport, no_color: bool) -> None:
             print(f"  * {item}")
 
 
+def _print_batch_table(reports: list[AuditReport]) -> None:
+    print(
+        f"{'Binary':<26} {'Arch':<8} {'RELRO':<8} {'Canary':<7} "
+        f"{'NX':<5} {'PIE':<9} {'CET':<11} {'Score':>5}"
+    )
+    print("-" * 86)
+    for r in reports:
+        name = Path(r.path).name[:25]
+        cet = ",".join(
+            [x for x, ok in (("IBT", r.cet_ibt), ("SHSTK", r.cet_shstk)) if ok]
+        ) or "None"
+        print(
+            f"{name:<26} {r.arch:<8} {r.relro:<8} "
+            f"{('Yes' if r.canary else 'No'):<7} {('Yes' if r.nx else 'No'):<5} "
+            f"{r.pie:<9} {cet:<11} {r.score:>3}/100"
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="elfscout",
-        description="Zero-dependency ELF32/ELF64 binary security hardening auditor & inspector",
+        description="Static ELF32/ELF64 binary hardening auditor, CET verifier & SARIF engine",
     )
+    parser.add_argument("-V", "--version", action="version", version=f"elfscout {__version__}")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_audit = sub.add_parser("audit", help="Audit compiler mitigations and symbol surface")
-    p_audit.add_argument("binary", help="Path to target ELF file")
+    p_audit = sub.add_parser("audit", help="Audit compiler mitigations across one or more binaries")
+    p_audit.add_argument("binaries", nargs="+", help="Path(s) to target ELF file(s)")
     p_audit.add_argument("--json", action="store_true", help="Emit JSON report")
-    p_audit.add_argument("--min-score", type=int, default=0, help="Fail with exit code 2 if score < N")
+    p_audit.add_argument("--sarif", action="store_true", help="Emit OASIS SARIF 2.1.0 report")
+    p_audit.add_argument("--min-score", type=int, default=0, help="Exit code 2 if any binary scores < N")
+
+    p_cfi = sub.add_parser("cfi", help="Verify Intel CET ENDBR64/ENDBR32 function prologue coverage")
+    p_cfi.add_argument("binary", help="Path to target ELF file")
+    p_cfi.add_argument("--json", action="store_true", help="Emit JSON CFI report")
 
     p_sec = sub.add_parser("sections", help="List ELF sections and virtual addresses")
     p_sec.add_argument("binary", help="Path to target ELF file")
@@ -86,20 +114,50 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
+    if args.cmd == "audit":
+        reports: list[AuditReport] = []
+        for target in args.binaries:
+            try:
+                elf = parse_elf(target)
+            except (OSError, ValueError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            reports.append(audit_binary(elf))
+
+        if args.sarif:
+            print(json.dumps(build_sarif(reports), indent=2))
+        elif args.json:
+            payload = reports[0].to_dict() if len(reports) == 1 else [r.to_dict() for r in reports]
+            print(json.dumps(payload, indent=2))
+        elif len(reports) == 1:
+            _print_audit(reports[0], args.no_color)
+        else:
+            _print_batch_table(reports)
+
+        if any(r.score < args.min_score for r in reports):
+            return 2
+        return 0
+
     try:
         elf = parse_elf(args.binary)
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    if args.cmd == "audit":
-        rep = audit_binary(elf)
+    if args.cmd == "cfi":
+        cfi = analyze_cfi(elf)
         if args.json:
-            print(json.dumps(rep.to_dict(), indent=2))
+            print(json.dumps(cfi.to_dict(), indent=2))
         else:
-            _print_audit(rep, args.no_color)
-        if rep.score < args.min_score:
-            return 2
+            print(f"=== Intel CET Machine-Code Coverage: {cfi.path} ===")
+            print(f"  Architecture            : {cfi.arch}")
+            print(f"  .note.gnu.property CET  : IBT={cfi.note_cet_ibt}, SHSTK={cfi.note_cet_shstk}")
+            print(f"  Executable Bytes Scanned: {cfi.exec_bytes_scanned}")
+            print(f"  Total ENDBR Landings    : {cfi.endbr_total_occurrences}")
+            print(
+                f"  Function Prologues      : {cfi.functions_with_endbr_prologue}/{cfi.defined_functions} "
+                f"({cfi.prologue_coverage_pct}%)"
+            )
         return 0
 
     if args.cmd == "sections":

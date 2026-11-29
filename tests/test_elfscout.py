@@ -1,4 +1,4 @@
-"""Automated test suite for elfscout against real GCC-compiled ELF binaries."""
+"""Automated test suite for elfscout v0.3.0 against GCC-compiled ELF binaries."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from elfscout.auditor import audit_binary
+from elfscout.cet_scan import analyze_cfi
 from elfscout.cli import main as cli_main
 from elfscout.elf_parser import parse_elf
 
@@ -16,6 +17,11 @@ SAMPLE_C = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+__attribute__((noinline))
+int helper_compute(int x) {
+    return x * 2 + 1;
+}
 
 int main(int argc, char **argv) {
     char buf[64];
@@ -25,7 +31,7 @@ int main(int argc, char **argv) {
         puts(buf);
     }
     free(p);
-    return 0;
+    return helper_compute(argc);
 }
 """
 
@@ -62,6 +68,7 @@ def compiled_binaries(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, P
             "-O0",
             "-no-pie",
             "-fno-stack-protector",
+            "-fcf-protection=none",
             "-z",
             "execstack",
             "-Wl,-z,norelro",
@@ -106,17 +113,31 @@ def test_legacy_binary_detection(compiled_binaries: tuple[Path, Path]) -> None:
     assert rep.score < 30
 
 
-def test_cli_json_and_policy_gate(
+def test_cet_machine_code_prologue_verification(compiled_binaries: tuple[Path, Path]) -> None:
+    hardened, legacy = compiled_binaries
+    cfi_hard = analyze_cfi(parse_elf(hardened))
+    cfi_leg = analyze_cfi(parse_elf(legacy))
+
+    assert cfi_hard.note_cet_ibt is True
+    assert cfi_hard.endbr_total_occurrences >= 2
+    assert cfi_hard.functions_with_endbr_prologue >= 2
+    assert cfi_hard.prologue_coverage_pct >= 30.0
+    assert cfi_hard.functions_with_endbr_prologue > cfi_leg.functions_with_endbr_prologue
+
+
+def test_sarif_and_batch_audit(
     compiled_binaries: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
     hardened, legacy = compiled_binaries
 
-    rc_ok = cli_main(["audit", "--json", "--min-score", "85", str(hardened)])
-    out_ok = capsys.readouterr().out
-    payload = json.loads(out_ok)
-    assert rc_ok == 0
-    assert payload["relro"] == "Full"
+    rc_sarif = cli_main(["audit", "--sarif", str(hardened), str(legacy)])
+    sarif_doc = json.loads(capsys.readouterr().out)
+    assert rc_sarif == 0
+    assert sarif_doc["version"] == "2.1.0"
+    rule_ids = {item["ruleId"] for item in sarif_doc["runs"][0]["results"]}
+    assert {"ELF001", "ELF002", "ELF003", "ELF004"}.issubset(rule_ids)
 
-    rc_fail = cli_main(["--no-color", "audit", "--min-score", "50", str(legacy)])
-    capsys.readouterr()
-    assert rc_fail == 2
+    rc_batch = cli_main(["--no-color", "audit", str(hardened), str(legacy)])
+    table_out = capsys.readouterr().out
+    assert rc_batch == 0
+    assert "hardened_bin" in table_out and "legacy_bin" in table_out

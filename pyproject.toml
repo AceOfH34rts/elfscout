@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "elfscout"
-version = "0.2.0"
-description = "Zero-dependency ELF32/ELF64 binary security hardening auditor, Intel CET inspector & symbol analyzer"
+version = "0.3.0"
+description = "Static ELF32/ELF64 binary hardening auditor, Intel CET prologue verifier & SARIF 2.1.0 CI policy engine"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
 authors = [
   {name = "Raza Abbas Shah", email = "330955213+AceOfH34rts@users.noreply.github.com"}
 ]
-keywords = ["elf", "binary-analysis", "checksec", "hardening", "cybersecurity", "linux"]
+keywords = ["elf", "binary-analysis", "checksec", "hardening", "sarif", "intel-cet", "linux"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Environment :: Console",
