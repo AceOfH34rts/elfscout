@@ -6,16 +6,20 @@
 
 **`elfscout`** is a zero-dependency static ELF32/ELF64 binary hardening auditor, Intel CET machine-code prologue verifier, and OASIS SARIF 2.1.0 policy engine written in pure Python.
 
-By parsing ELF headers, `PT_GNU_RELRO` / `PT_GNU_STACK` segments, `.dynamic` linker tags, `.note.gnu.property` descriptors, and `PF_X` executable segments directly via `struct`, `elfscout` runs portably across Linux, macOS, Windows, and CI containers without shelling out to `readelf` or `objdump`.
+It decodes ELF headers, `PT_GNU_RELRO` / `PT_GNU_STACK` segments, dynamic linker tags, `.note.gnu.property` descriptors, symbol hashes, relocation tables, and `PF_X` executable segments directly through `struct` — no `readelf`, no `objdump`, no shell runtime.
+
+The parser treats section headers as optional. On `strip --strip-all`, `sstrip`, packed, or otherwise sectionless images it rebuilds dynamic tags, symbols, and relocations from `PT_DYNAMIC`, `DT_HASH`/`DT_GNU_HASH`, and `DT_RELA`/`DT_REL`/`DT_JMPREL`, so canary, PIE, RPATH, and textrel verdicts survive stripping.
 
 ---
 
 ## Capabilities
 
-- **Compiler & Linker Hardening Analysis:** Evaluates `Full` vs. `Partial` RELRO, Stack Canaries, `NX` (`W^X`), `PIE`, `FORTIFY_SOURCE` (`__*_chk` coverage), `RWX` segments, `GNU Build-ID`, and `DT_RPATH`/`DT_RUNPATH` hijacking risks.
-- **Machine-Code Intel CET Verification (`elfscout cfi`):** Cross-validates `.note.gnu.property` (`IBT`/`SHSTK`) headers against actual `endbr64` (`f3 0f 1e fa`) / `endbr32` (`f3 0f 1e fb`) landing-pad opcodes at `STT_FUNC` entry points.
-- **Multi-Binary Posture Matrix:** Compare dozens of build artifacts or container binaries side-by-side in a single invocation.
-- **CI/CD & GitHub Code Scanning Integration:** Supports `--json`, OASIS `--sarif` (v2.1.0 rules `ELF001`–`ELF006`), and `--min-score` exit-code gating.
+- **Compiler & Linker Hardening Analysis:** `Full` vs. `Partial` RELRO, stack canaries, `NX`/`W^X`, `PIE`, `FORTIFY_SOURCE` (`__*_chk` coverage), `RWX` segments, `TEXTREL`, `GNU Build-ID`, and `DT_RPATH`/`DT_RUNPATH` hijacking risk with `AT_SECURE` awareness for setuid/setgid binaries.
+- **Stripped & Sectionless Recovery:** Dynamic metadata is reconstructed from program headers when `e_shoff` is zero or `.symtab` is gone — no false "no canary / no PIE" on production images.
+- **Machine-Code Intel CET Verification (`elfscout cfi`):** Cross-validates `.note.gnu.property` (`IBT`/`SHSTK`) against actual `endbr64` (`f3 0f 1e fa`) / `endbr32` (`f3 0f 1e fb`) landing pads at `STT_FUNC` and `STT_GNU_IFUNC` entry points, and names the symbols missing coverage.
+- **Multi-Binary Posture Matrix:** Compare dozens of build artifacts or container binaries side by side, with error/warning counts per row.
+- **CI/CD & GitHub Code Scanning:** `--json`, OASIS `--sarif` (rules `ELF001`–`ELF014` with stable `partialFingerprints`), plus `--min-score`, `--fail-on`, and `cfi --fail-under` gates with documented exit codes.
+- **Structured Findings:** One `Issue` model feeds the text renderer, JSON, and SARIF, so severity cannot drift between formats.
 
 ---
 
@@ -23,10 +27,7 @@ By parsing ELF headers, `PT_GNU_RELRO` / `PT_GNU_STACK` segments, `.dynamic` lin
 
 ```bash
 pip install -e .
-pytest -v
 ```
-
----
 
 ## Usage
 
@@ -37,31 +38,58 @@ elfscout audit /bin/ls
 # Batch comparison table across multiple binaries
 elfscout audit /bin/ls /bin/cat /usr/bin/env
 
-# Emit SARIF 2.1.0 report & enforce a minimum posture score of 85/100
-elfscout audit --sarif --min-score 85 ./build/service > elfscout.sarif
+# Fail the build if any binary scores below 85 or has an error-level finding
+elfscout audit --min-score 85 ./build/service
+elfscout audit --fail-on error ./build/service
 
-# Verify machine-code Intel CET ENDBR64 function-prologue coverage
+# Emit SARIF 2.1.0 for GitHub code scanning
+elfscout audit --sarif ./build/service > elfscout.sarif
+
+# Verify machine-code Intel CET ENDBR64 prologue coverage
 elfscout cfi ./build/service
+elfscout cfi --fail-under 95 ./build/service
 
-# Inspect ELF sections and filter symbol tables
-elfscout sections ./build/service
-elfscout symbols ./build/service --filter malloc
+# Inspect sections and filter symbols
+elfscout sections --json ./build/service
+elfscout symbols ./build/service --filter malloc --type FUNC
 ```
 
 ### Batch Audit Example
 
 ```text
-Binary                     Arch     RELRO    Canary  NX    PIE       CET         Score
---------------------------------------------------------------------------------------
-hardened_bin               x86_64   Full     Yes     Yes   Enabled   IBT,SHSTK   95/100
-legacy_bin                 x86_64   None     No      No    Disabled  None         0/100
+Binary                     Arch     RELRO    Canary  NX       PIE       CET         E/W   Score
+--------------------------------------------------------------------------------------------------
+hardened_bin               x86_64   Full     Yes     Yes      Enabled   IBT,SHSTK   0/0   100/100
+legacy_bin                 x86_64   None     No      No       Disabled  None        2/1     0/100
 ```
+
+### JSON Report Shape
+
+```json
+{
+  "path": "./build/service",
+  "score": 90,
+  "score_breakdown": {"relro_full": 20, "canary": 15, "nx": 20, "pie": 20, "fortify": 10, "wx_clean": 5},
+  "issues": [{"id": "ELF006", "severity": "warning", "message": "Imports bounds-unchecked libc routines: strcpy."}],
+  "stripped": true,
+  "has_section_headers": false,
+  "text_relocations": 0
+}
+```
+
+### Exit Codes
+
+| Code | Meaning |
+| :--- | :--- |
+| `0` | All binaries parsed, policy satisfied |
+| `1` | One or more binaries could not be parsed |
+| `2` | Policy gate failed (`--min-score`, `--fail-on`, `--fail-under`) |
 
 ---
 
 ## Documentation
 
-See [`docs/MITIGATIONS.md`](docs/MITIGATIONS.md) for SARIF rule specifications and CET prologue verification internals.
+See [`docs/MITIGATIONS.md`](docs/MITIGATIONS.md) for the SARIF rule table, the sectionless recovery map, and the score rubric.
 
 ## License
 

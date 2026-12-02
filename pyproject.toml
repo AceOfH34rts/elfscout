@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "elfscout"
-version = "0.3.0"
+version = "0.4.0"
 description = "Static ELF32/ELF64 binary hardening auditor, Intel CET prologue verifier & SARIF 2.1.0 CI policy engine"
 readme = "README.md"
 license = {text = "MIT"}
