@@ -1,7 +1,7 @@
 # elfscout
 
-[![CI](https://github.com/AceOfH34rts/elfscout/actions/workflows/ci.yml/badge.svg)](https://github.com/AceOfH34rts/elfscout/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/AceOfH34rts/elfscout)](https://github.com/AceOfH34rts/elfscout/releases)
+[![CI](https://github.com/TheLastRE2/elfscout/actions/workflows/ci.yml/badge.svg)](https://github.com/TheLastRE2/elfscout/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/TheLastRE2/elfscout)](https://github.com/TheLastRE2/elfscout/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **`elfscout`** is a zero-dependency static ELF32/ELF64 binary hardening auditor, Intel CET machine-code prologue verifier, and OASIS SARIF 2.1.0 policy engine written in pure Python.

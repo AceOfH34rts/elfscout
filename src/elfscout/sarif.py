@@ -12,7 +12,7 @@ from __future__ import annotations
 from . import __version__
 from .auditor import AuditReport
 
-_TOOL_URI = "https://github.com/AceOfH34rts/elfscout"
+_TOOL_URI = "https://github.com/TheLastRE2/elfscout"
 
 SARIF_RULES = [
     {
